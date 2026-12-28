@@ -1,15 +1,16 @@
 diff --git a/include/cui/cui.h b/include/cui/cui.h
-index ed217c3..80e619a 100644
+index 4d076f7..1aa43f9 100644
 --- a/include/cui/cui.h
 +++ b/include/cui/cui.h
-@@ -5148,6 +5148,20 @@ CUI_API void cui_draw_text(cui_ctx *ui, cui_font font, float size, cui_vec2 pos,
+@@ -5465,6 +5465,21 @@ CUI_API void cui_draw_text(cui_ctx *ui, cui_font font, float size, cui_vec2 pos,
  CUI_API void cui_draw_icon(cui_ctx *ui, const char *icon, cui_rect r, float size, cui_color color);
  CUI_API void cui_draw_image(cui_ctx *ui, cui_texture tex, cui_rect r, cui_rect uv, cui_corners radius, cui_color tint);
  CUI_API void cui_push_clip(cui_ctx *ui, cui_rect r);
 +/* Pushes a clip and reports whether it was applied. The clip stack is 64 deep;
-+ * past that a push is refused, and the matching pop would then remove the
-+ * caller's own clip. Use this when the push may fail: on false the clip was
-+ * NOT applied, so do not call cui_pop_clip for it. */
++ * past that a push is not applied and the matching pop is taken by the
++ * overflow count, so it does not remove the caller's own clip. Use this when
++ * the push may fail: on false the clip was NOT applied, so do not call
++ * cui_pop_clip for it. */
 +CUI_API bool cui_push_clip_checked(cui_ctx *ui, cui_rect r);
 +/* The clip that is really in effect right now: the viewport when nothing has
 + * been pushed, and from then on the intersection of every clip on the stack.
@@ -24,10 +25,10 @@ index ed217c3..80e619a 100644
  
  /* Canvas: a box of the given size that you paint yourself. The callback
 diff --git a/src/cui_draw.c b/src/cui_draw.c
-index bbee2a9..01c7c1d 100644
+index d3e39d3..5049918 100644
 --- a/src/cui_draw.c
 +++ b/src/cui_draw.c
-@@ -60,7 +60,7 @@ static inline cui_color cui__xa(cui_color c, float a) {
+@@ -75,7 +75,7 @@ static inline cui_color cui__xa(cui_color c, float a) {
      return c;
  }
  
@@ -36,14 +37,20 @@ index bbee2a9..01c7c1d 100644
      cui_draw_list *dl = &ui->dl;
      cui_xform x = cui__xf(ui);
      float s = ui->scale;
-@@ -69,7 +69,22 @@ void cui_push_clip(cui_ctx *ui, cui_rect r) {
+@@ -84,8 +84,27 @@ void cui_push_clip(cui_ctx *ui, cui_rect r) {
      float x0 = floorf(px.x), y0 = floorf(px.y), x1 = ceilf(px.x + px.w), y1 = ceilf(px.y + px.h);
      px.x = x0; px.y = y0; px.w = x1 - x0; px.h = y1 - y0;
      cui_rect cur = dl->clip_stack[dl->clip_depth - 1];
--    if (dl->clip_depth < 64) dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
-+    if (dl->clip_depth >= 64) return false;
-+    dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
-+    return true;
+-    if (dl->clip_depth < CUI_COUNTOF(dl->clip_stack)) dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
+-    else dl->clip_overflow++;   /* drawing stays inside the parent clip until the matching pop */
++    if (dl->clip_depth < CUI_COUNTOF(dl->clip_stack)) {
++        dl->clip_stack[dl->clip_depth++] = cui__rect_intersect(cur, px);
++        return true;
++    }
++    /* A push past the stack's capacity: drawing stays inside the parent clip
++     * until the matching pop, and the caller is told the clip was not applied. */
++    dl->clip_overflow++;
++    return false;
 +}
 +
 +void cui_push_clip(cui_ctx *ui, cui_rect r) { (void)cui_push_clip_checked(ui, r); }
@@ -59,12 +66,12 @@ index bbee2a9..01c7c1d 100644
 +    return r;
  }
  
- void cui_pop_clip(cui_ctx *ui) { if (ui->dl.clip_depth > 1) ui->dl.clip_depth--; }
+ void cui_pop_clip(cui_ctx *ui) {
 diff --git a/tests/test_main.c b/tests/test_main.c
-index 934616b..9255518 100644
+index 1b7497b..ba3ac1e 100644
 --- a/tests/test_main.c
 +++ b/tests/test_main.c
-@@ -53,6 +53,62 @@ static cui_vec2 center(cui_rect r) { cui_vec2 c = { r.x + r.w / 2, r.y + r.h / 2
+@@ -74,6 +74,62 @@ static int backdrop_points(cui_ctx *ui, cui_rect r) {
  
  /* ------------------------------------------------------------------------ */
  
@@ -127,7 +134,7 @@ index 934616b..9255518 100644
  static void test_color(void) {
      printf("color\n");
      cui_color w = cui_oklch(1, 0, 0, 1), b = cui_oklch(0, 0, 0, 1);
-@@ -10964,6 +11020,7 @@ static void test_touch_api(void) {
+@@ -15141,6 +15197,7 @@ static void test_click_on_press(void) {
   * exit status to CTest if any check in the suite fails. */
  int main(void) {
      g_sw = cui_sw_create();
